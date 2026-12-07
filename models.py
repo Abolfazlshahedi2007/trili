@@ -46,6 +46,12 @@ class Trip(db.Model):
     total_freight = db.Column(db.BigInteger, default=0, nullable=False) # کل کرایه ناخالص (تومان)
     commission_fee = db.Column(db.BigInteger, default=0, nullable=False) # کمیسیون باربری (تومان)
     net_freight = db.Column(db.BigInteger, default=0, nullable=False) # صافی کرایه (تومان)
+
+    # دموراژ و حق خواب تریلی
+    has_demurrage = db.Column(db.Boolean, default=False, nullable=False) # آیا حق خواب دارد؟
+    demurrage_days = db.Column(db.Float, default=0.0, nullable=False) # تعداد روزهای خواب/توقف
+    demurrage_daily_rate = db.Column(db.BigInteger, default=0, nullable=False) # مبلغ توافقی هر ۲۴ ساعت (تومان)
+    demurrage_amount = db.Column(db.BigInteger, default=0, nullable=False) # کل مبلغ حق خواب (تومان)
     
     driver_share_percent = db.Column(db.Float, default=20.0, nullable=False)
     driver_share_amount = db.Column(db.BigInteger, default=0, nullable=False) # سهم راننده (تومان)
@@ -61,13 +67,25 @@ class Trip(db.Model):
     expenses = db.relationship('Expense', backref='trip', lazy=True)
 
     def calculate_shares(self, basis='net'):
-        # صافی کرایه = کل کرایه منهای کمیسیون
         self.total_freight = max(0, int(self.total_freight or 0))
         self.commission_fee = max(0, int(self.commission_fee or 0))
-        self.net_freight = max(0, self.total_freight - self.commission_fee)
+
+        if self.has_demurrage:
+            self.demurrage_days = max(0.0, float(self.demurrage_days or 0))
+            self.demurrage_daily_rate = max(0, int(self.demurrage_daily_rate or 0))
+            self.demurrage_amount = int(round(self.demurrage_days * self.demurrage_daily_rate))
+        else:
+            self.has_demurrage = False
+            self.demurrage_days = 0.0
+            self.demurrage_daily_rate = 0
+            self.demurrage_amount = 0
+
+        # صافی کرایه = (کل کرایه منهای کمیسیون) + حق خواب
+        base_net = max(0, self.total_freight - self.commission_fee)
+        self.net_freight = base_net + self.demurrage_amount
         
         pct = (float(self.driver_share_percent) if self.driver_share_percent is not None else 20.0) / 100.0
-        base_amount = self.total_freight if basis == 'gross' else self.net_freight
+        base_amount = (self.total_freight + self.demurrage_amount) if basis == 'gross' else self.net_freight
         self.driver_share_amount = int(round(base_amount * pct))
         self.owner_share_amount = max(0, self.net_freight - self.driver_share_amount)
 
@@ -84,6 +102,10 @@ class Trip(db.Model):
             'discharge_date': self.discharge_date,
             'total_freight': self.total_freight,
             'commission_fee': self.commission_fee,
+            'has_demurrage': bool(self.has_demurrage),
+            'demurrage_days': self.demurrage_days or 0.0,
+            'demurrage_daily_rate': self.demurrage_daily_rate or 0,
+            'demurrage_amount': self.demurrage_amount or 0,
             'net_freight': self.net_freight,
             'driver_share_percent': self.driver_share_percent,
             'driver_share_amount': self.driver_share_amount,

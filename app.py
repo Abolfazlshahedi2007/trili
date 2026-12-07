@@ -141,6 +141,16 @@ def init_db():
                 if 'shop_name' not in serv_cols:
                     conn.execute(db.text("ALTER TABLE service_logs ADD COLUMN shop_name VARCHAR(150)"))
 
+                trip_cols = [row[1] for row in conn.execute(db.text("PRAGMA table_info(trips)")).fetchall()]
+                if 'has_demurrage' not in trip_cols:
+                    conn.execute(db.text("ALTER TABLE trips ADD COLUMN has_demurrage BOOLEAN DEFAULT 0"))
+                if 'demurrage_days' not in trip_cols:
+                    conn.execute(db.text("ALTER TABLE trips ADD COLUMN demurrage_days FLOAT DEFAULT 0.0"))
+                if 'demurrage_daily_rate' not in trip_cols:
+                    conn.execute(db.text("ALTER TABLE trips ADD COLUMN demurrage_daily_rate BIGINT DEFAULT 0"))
+                if 'demurrage_amount' not in trip_cols:
+                    conn.execute(db.text("ALTER TABLE trips ADD COLUMN demurrage_amount BIGINT DEFAULT 0"))
+
                 conn.commit()
         except Exception as e:
             print(f"Migration notice: {e}")
@@ -386,6 +396,10 @@ def add_trip():
     basis = setting.driver_share_basis if setting else 'net'
 
     pct = parse_float_safe(data.get('driver_share_percent'), default_pct)
+    has_demurrage = bool(data.get('has_demurrage'))
+    demurrage_days = parse_float_safe(data.get('demurrage_days'))
+    demurrage_daily_rate = parse_int_safe(data.get('demurrage_daily_rate'))
+
     trip = Trip(
         trip_number=normalize_digits(data.get('trip_number')),
         bill_number=normalize_digits(data.get('bill_number')),
@@ -397,6 +411,9 @@ def add_trip():
         discharge_date=normalize_digits(data.get('discharge_date')),
         total_freight=parse_int_safe(data.get('total_freight')),
         commission_fee=parse_int_safe(data.get('commission_fee')),
+        has_demurrage=has_demurrage,
+        demurrage_days=demurrage_days,
+        demurrage_daily_rate=demurrage_daily_rate,
         driver_share_percent=pct,
         cash_received_by_driver=parse_int_safe(data.get('cash_received_by_driver')),
         notes=(data.get('notes') or '').strip()
@@ -405,7 +422,8 @@ def add_trip():
     db.session.add(trip)
     db.session.commit()
     
-    record_audit('CREATE', 'Trip', trip.id, actor_role, f"ثبت بارنامه {trip.bill_number}: {trip.origin} به {trip.destination} (کرایه: {trip.total_freight:,} تومان)")
+    demurrage_info = f" [با حق خواب: {trip.demurrage_amount:,} تومان]" if trip.has_demurrage and trip.demurrage_amount > 0 else ""
+    record_audit('CREATE', 'Trip', trip.id, actor_role, f"ثبت بارنامه {trip.bill_number}: {trip.origin} به {trip.destination} (کرایه: {trip.total_freight:,} تومان{demurrage_info})")
     return jsonify({'status': 'success', 'trip': trip.to_dict()})
 
 @app.route('/api/trips/<int:trip_id>', methods=['DELETE'])

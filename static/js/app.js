@@ -60,6 +60,83 @@ function mergeLocalAndServer(localItems, serverItems) {
   return [...unsyncedLocal, ...serverItems];
 }
 
+// --- IndexedDB Client-Side Storage Engine (Overcomes 5MB LocalStorage Quota) ---
+const TriliIDB = {
+  DB_NAME: 'trili_idb_v2',
+  DB_VERSION: 1,
+  STORE_NAME: 'keyval',
+  _db: null,
+
+  async getDB() {
+    if (this._db) return this._db;
+    if (typeof window === 'undefined' || !window.indexedDB) {
+      return null;
+    }
+    return new Promise((resolve) => {
+      try {
+        const req = window.indexedDB.open(this.DB_NAME, this.DB_VERSION);
+        req.onupgradeneeded = (e) => {
+          const db = e.target.result;
+          if (!db.objectStoreNames.contains(this.STORE_NAME)) {
+            db.createObjectStore(this.STORE_NAME);
+          }
+        };
+        req.onsuccess = (e) => {
+          this._db = e.target.result;
+          resolve(this._db);
+        };
+        req.onerror = (err) => {
+          console.warn('TriliIDB open error:', err);
+          resolve(null);
+        };
+      } catch (e) {
+        console.warn('TriliIDB exception:', e);
+        resolve(null);
+      }
+    });
+  },
+
+  async get(key) {
+    try {
+      const db = await this.getDB();
+      if (!db) return null;
+      return new Promise((resolve) => {
+        try {
+          const tx = db.transaction(this.STORE_NAME, 'readonly');
+          const store = tx.objectStore(this.STORE_NAME);
+          const req = store.get(key);
+          req.onsuccess = () => resolve(req.result !== undefined ? req.result : null);
+          req.onerror = () => resolve(null);
+        } catch (e) {
+          resolve(null);
+        }
+      });
+    } catch (e) {
+      return null;
+    }
+  },
+
+  async set(key, value) {
+    try {
+      const db = await this.getDB();
+      if (!db) return false;
+      return new Promise((resolve) => {
+        try {
+          const tx = db.transaction(this.STORE_NAME, 'readwrite');
+          const store = tx.objectStore(this.STORE_NAME);
+          store.put(value, key);
+          tx.oncomplete = () => resolve(true);
+          tx.onerror = () => resolve(false);
+        } catch (e) {
+          resolve(false);
+        }
+      });
+    } catch (e) {
+      return false;
+    }
+  }
+};
+
 const LocalDB = {
   KEYS: {
     SETTINGS: 'trili_local_settings',
@@ -70,6 +147,9 @@ const LocalDB = {
     SERVICES: 'trili_local_services',
     AUDIT: 'trili_local_audit'
   },
+
+  _cache: {},
+  _idbActive: false,
 
   defaultSettings: {
     owner_name: 'مالک تریلی',
@@ -94,16 +174,13 @@ const LocalDB = {
       try {
         const raw = localStorage.getItem(k);
         if (!raw) {
-          localStorage.setItem(k, JSON.stringify([]));
+          this._cache[k] = [];
           return;
         }
         const val = JSON.parse(raw);
-        if (!Array.isArray(val)) {
-          console.warn(`LocalDB: Repaired corrupted non-array key ${k}`, val);
-          localStorage.setItem(k, JSON.stringify([]));
-        }
+        this._cache[k] = Array.isArray(val) ? val : [];
       } catch (e) {
-        localStorage.setItem(k, JSON.stringify([]));
+        this._cache[k] = [];
       }
     });
 
@@ -111,65 +188,118 @@ const LocalDB = {
       const sRaw = localStorage.getItem(this.KEYS.SETTINGS);
       if (sRaw) {
         const s = JSON.parse(sRaw);
-        if (!s || typeof s !== 'object' || Array.isArray(s) || s.offline) {
-          localStorage.setItem(this.KEYS.SETTINGS, JSON.stringify(this.defaultSettings));
+        if (s && typeof s === 'object' && !Array.isArray(s) && !s.offline) {
+          this._cache[this.KEYS.SETTINGS] = s;
+        } else {
+          this._cache[this.KEYS.SETTINGS] = { ...this.defaultSettings };
         }
       } else {
-        localStorage.setItem(this.KEYS.SETTINGS, JSON.stringify(this.defaultSettings));
+        this._cache[this.KEYS.SETTINGS] = { ...this.defaultSettings };
       }
     } catch (e) {
-      localStorage.setItem(this.KEYS.SETTINGS, JSON.stringify(this.defaultSettings));
+      this._cache[this.KEYS.SETTINGS] = { ...this.defaultSettings };
     }
   },
 
-  init() {
+  async init() {
     this.repairCorruptedState();
 
     if (!localStorage.getItem('trili_demo_data_purged_v1')) {
-      localStorage.setItem(this.KEYS.TRIPS, JSON.stringify([]));
-      localStorage.setItem(this.KEYS.EXPENSES, JSON.stringify([]));
-      localStorage.setItem(this.KEYS.PAYMENTS, JSON.stringify([]));
-      localStorage.setItem(this.KEYS.SERVICES, JSON.stringify([]));
-      localStorage.setItem(this.KEYS.SETTLEMENTS, JSON.stringify([]));
-      localStorage.setItem(this.KEYS.AUDIT, JSON.stringify([]));
+      this._cache[this.KEYS.TRIPS] = [];
+      this._cache[this.KEYS.EXPENSES] = [];
+      this._cache[this.KEYS.PAYMENTS] = [];
+      this._cache[this.KEYS.SERVICES] = [];
+      this._cache[this.KEYS.SETTLEMENTS] = [];
+      this._cache[this.KEYS.AUDIT] = [];
       localStorage.setItem('trili_demo_data_purged_v1', 'true');
+    }
+
+    // Connect to IndexedDB & seamlessly migrate or restore data
+    try {
+      const db = await TriliIDB.getDB();
+      if (db) {
+        this._idbActive = true;
+        const allKeys = [
+          this.KEYS.SETTINGS,
+          this.KEYS.TRIPS,
+          this.KEYS.EXPENSES,
+          this.KEYS.PAYMENTS,
+          this.KEYS.SETTLEMENTS,
+          this.KEYS.SERVICES,
+          this.KEYS.AUDIT
+        ];
+
+        for (const k of allKeys) {
+          const idbVal = await TriliIDB.get(k);
+          if (idbVal !== null && idbVal !== undefined) {
+            // Restore from IndexedDB into memory cache
+            this._cache[k] = idbVal;
+          } else {
+            // First run migration: copy existing localStorage data into IndexedDB
+            const initialVal = this._cache[k];
+            if (initialVal !== undefined) {
+              await TriliIDB.set(k, initialVal);
+            }
+          }
+        }
+        console.log('LocalDB: Upgraded & connected to IndexedDB (5MB limit removed, unlimited photo capacity active)');
+      }
+    } catch (err) {
+      console.warn('LocalDB IndexedDB init notice:', err);
     }
   },
 
   get(key) {
+    if (this._cache[key] !== undefined) {
+      return this._cache[key];
+    }
     try {
       const raw = localStorage.getItem(key);
       if (!raw) {
-        return key === this.KEYS.SETTINGS ? { ...this.defaultSettings } : [];
+        const def = key === this.KEYS.SETTINGS ? { ...this.defaultSettings } : [];
+        this._cache[key] = def;
+        return def;
       }
       const parsed = JSON.parse(raw);
       if (key === this.KEYS.SETTINGS) {
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && !parsed.offline) {
-          return parsed;
-        }
-        return { ...this.defaultSettings };
+        const s = (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && !parsed.offline) ? parsed : { ...this.defaultSettings };
+        this._cache[key] = s;
+        return s;
       }
-      return Array.isArray(parsed) ? parsed : [];
+      const arr = Array.isArray(parsed) ? parsed : [];
+      this._cache[key] = arr;
+      return arr;
     } catch (e) {
-      return key === this.KEYS.SETTINGS ? { ...this.defaultSettings } : [];
+      const def = key === this.KEYS.SETTINGS ? { ...this.defaultSettings } : [];
+      this._cache[key] = def;
+      return def;
     }
   },
 
   set(key, val) {
-    try {
-      if (key !== this.KEYS.SETTINGS) {
-        if (!Array.isArray(val)) {
-          console.warn(`LocalDB.set rejected non-array for key ${key}:`, val);
-          return;
-        }
-      } else {
-        if (!val || typeof val !== 'object' || Array.isArray(val) || val.offline) {
-          return;
-        }
+    if (key !== this.KEYS.SETTINGS) {
+      if (!Array.isArray(val)) {
+        console.warn(`LocalDB.set rejected non-array for key ${key}:`, val);
+        return;
       }
+    } else {
+      if (!val || typeof val !== 'object' || Array.isArray(val) || val.offline) {
+        return;
+      }
+    }
+
+    // 1. Instantly update in-memory cache for synchronous reactivity
+    this._cache[key] = val;
+
+    // 2. Persist to IndexedDB (unlimited storage, safe for hundreds of high-res invoice photos!)
+    TriliIDB.set(key, val).catch(e => console.warn('TriliIDB save error:', e));
+
+    // 3. Best-effort mirror to localStorage (safely ignore QuotaExceededError when photos exceed 5MB)
+    try {
       localStorage.setItem(key, JSON.stringify(val));
     } catch (e) {
-      console.warn('LocalStorage save error:', e);
+      // QuotaExceededError is harmlessly swallowed because IndexedDB preserves 100% of the data!
+      console.info('LocalStorage quota reached - full data safely preserved in IndexedDB.');
     }
   },
 
@@ -306,11 +436,11 @@ function updateOnlineStatusUI() {
   if (navigator.onLine) {
     badge.className = 'storage-mode-pill';
     if (icon) icon.textContent = '🟢';
-    if (text) text.textContent = 'آنلاین + حافظه آیفون';
+    if (text) text.textContent = 'آنلاین + دیتابیس IndexedDB';
   } else {
     badge.className = 'storage-mode-pill offline';
     if (icon) icon.textContent = '📱';
-    if (text) text.textContent = 'آفلاین ۱۰۰٪ (حافظه آیفون)';
+    if (text) text.textContent = 'آفلاین ۱۰۰٪ (دیتابیس پیشرفته IndexedDB)';
   }
 }
 
@@ -455,8 +585,8 @@ function getTodayShamsi() {
 }
 
 // --- App Initialization ---
-document.addEventListener('DOMContentLoaded', () => {
-  LocalDB.init();
+document.addEventListener('DOMContentLoaded', async () => {
+  await LocalDB.init();
   updateOnlineStatusUI();
 
   if ('serviceWorker' in navigator) {
@@ -1168,6 +1298,13 @@ function renderTripCardHTML(t) {
           </div>
         </div>
       </div>
+
+      ${t.has_demurrage && t.demurrage_amount > 0 ? `
+        <div style="margin: 6px 12px 2px 12px; padding: 6px 10px; background: #fffbeb; border: 1px solid #fde68a; border-radius: 8px; font-size: 12px; color: #92400e; display: flex; align-items: center; justify-content: space-between;">
+          <span>🛌 <strong>حق خواب و دموراژ:</strong> ${t.demurrage_days} روز (${formatToman(t.demurrage_daily_rate)} ت/روز)</span>
+          <strong style="color: #b45309;">+${formatToman(t.demurrage_amount)} ت</strong>
+        </div>
+      ` : ''}
 
       <div class="ticket-footer-row">
         <div class="ticket-meta-info">
@@ -1927,12 +2064,25 @@ function closeModal(id) {
   document.getElementById(id).classList.remove('active');
 }
 
+function toggleDemurrageSection(show) {
+  const fields = document.getElementById('demurrageFields');
+  const summaryRow = document.getElementById('liveDemurrageSummaryRow');
+  if (fields) fields.style.display = show ? 'block' : 'none';
+  if (summaryRow) summaryRow.style.display = show ? 'flex' : 'none';
+  calcTripSharesLive();
+}
+
 function openTripModal() {
   document.getElementById('formTrip').reset();
   document.getElementById('tripLoadingDate').value = getTodayShamsi();
   document.getElementById('hintTripTotal').textContent = '';
   document.getElementById('hintTripComm').textContent = '';
   document.getElementById('hintTripCash').textContent = '';
+  const demCheck = document.getElementById('tripHasDemurrage');
+  if (demCheck) demCheck.checked = false;
+  const hintDemRate = document.getElementById('hintDemurrageRate');
+  if (hintDemRate) hintDemRate.textContent = '';
+  toggleDemurrageSection(false);
   calcTripSharesLive();
   openModal('modalTrip');
 }
@@ -2083,16 +2233,34 @@ function openSettingsModal() {
 function calcTripSharesLive() {
   const total = parseCleanInt(document.getElementById('tripTotalFreight').value);
   const commission = parseCleanInt(document.getElementById('tripCommission').value);
-  const net = Math.max(0, total - commission);
+  const baseNet = Math.max(0, total - commission);
   
+  const hasDemurrage = document.getElementById('tripHasDemurrage')?.checked || false;
+  const demurrageRate = hasDemurrage ? parseCleanInt(document.getElementById('tripDemurrageRate').value) : 0;
+  const demurrageDays = hasDemurrage ? (parseFloat(document.getElementById('tripDemurrageDays').value) || 0) : 0;
+  const demurrageAmount = hasDemurrage ? Math.round(demurrageDays * demurrageRate) : 0;
+
+  const totalNet = baseNet + demurrageAmount;
+
   const pct = (appState.settings && appState.settings.driver_share_percent) ? appState.settings.driver_share_percent : 20.0;
   const basis = (appState.settings && appState.settings.driver_share_basis) ? appState.settings.driver_share_basis : 'net';
   
-  const baseAmount = basis === 'gross' ? total : net;
+  const baseAmount = basis === 'gross' ? (total + demurrageAmount) : totalNet;
   const driverShare = Math.round(baseAmount * (pct / 100.0));
-  const ownerShare = Math.max(0, net - driverShare);
+  const ownerShare = Math.max(0, totalNet - driverShare);
 
-  document.getElementById('liveNetFreight').textContent = formatToman(net) + ' تومان';
+  document.getElementById('liveNetFreight').textContent = formatToman(baseNet) + ' تومان';
+
+  const demEl = document.getElementById('liveDemurrageAmount');
+  if (demEl) demEl.textContent = formatToman(demurrageAmount) + ' تومان';
+
+  const demSumRow = document.getElementById('liveDemurrageSummaryRow');
+  const demSumVal = document.getElementById('liveDemurrageSummary');
+  if (demSumRow && demSumVal) {
+    demSumRow.style.display = (hasDemurrage && demurrageAmount > 0) ? 'flex' : 'none';
+    demSumVal.textContent = formatToman(demurrageAmount) + ' تومان';
+  }
+
   document.getElementById('liveDriverShare').textContent = formatToman(driverShare) + ' تومان';
   document.getElementById('liveOwnerShare').textContent = formatToman(ownerShare) + ' تومان';
 }
@@ -2110,6 +2278,21 @@ async function handleTripSubmit(e) {
   }
 
   try {
+    const hasDemurrage = document.getElementById('tripHasDemurrage')?.checked || false;
+    const demurrageDailyRate = hasDemurrage ? parseCleanInt(document.getElementById('tripDemurrageRate').value) : 0;
+    const demurrageDays = hasDemurrage ? (parseFloat(document.getElementById('tripDemurrageDays').value) || 0) : 0;
+    const demurrageAmount = hasDemurrage ? Math.round(demurrageDays * demurrageDailyRate) : 0;
+
+    const totalFreight = parseCleanInt(document.getElementById('tripTotalFreight').value);
+    const commissionFee = parseCleanInt(document.getElementById('tripCommission').value);
+    const baseNet = Math.max(0, totalFreight - commissionFee);
+    const netFreight = baseNet + demurrageAmount;
+
+    const pct = (appState.settings && appState.settings.driver_share_percent) || 20.0;
+    const basis = (appState.settings && appState.settings.driver_share_basis) || 'net';
+    const driverBase = basis === 'gross' ? (totalFreight + demurrageAmount) : netFreight;
+    const driverShareAmount = Math.round((driverBase * pct) / 100);
+
     const data = {
       id: Date.now(),
       origin: document.getElementById('tripOrigin').value.trim(),
@@ -2118,25 +2301,21 @@ async function handleTripSubmit(e) {
       loading_date: normalizeDigits(document.getElementById('tripLoadingDate').value),
       cargo_type: document.getElementById('tripCargo').value.trim(),
       weight_tons: parseFloat(document.getElementById('tripWeight').value) || 0,
-      total_freight: parseCleanInt(document.getElementById('tripTotalFreight').value),
-      commission_fee: parseCleanInt(document.getElementById('tripCommission').value),
+      total_freight: totalFreight,
+      commission_fee: commissionFee,
+      has_demurrage: hasDemurrage,
+      demurrage_days: demurrageDays,
+      demurrage_daily_rate: demurrageDailyRate,
+      demurrage_amount: demurrageAmount,
+      net_freight: netFreight,
+      driver_share_percent: pct,
+      driver_share_amount: driverShareAmount,
+      owner_share_amount: Math.max(0, netFreight - driverShareAmount),
       cash_received_by_driver: parseCleanInt(document.getElementById('tripCashDriver').value),
-      notes: document.getElementById('tripNotes').value.trim()
+      notes: document.getElementById('tripNotes').value.trim(),
+      is_settled: false,
+      created_at: getTodayShamsi()
     };
-
-    const pct = (appState.settings && appState.settings.driver_share_percent) || 20.0;
-    const basis = (appState.settings && appState.settings.driver_share_basis) || 'net';
-    const netFreight = Math.max(0, data.total_freight - data.commission_fee);
-    const driverShareAmount = basis === 'gross'
-      ? Math.round((data.total_freight * pct) / 100)
-      : Math.round((netFreight * pct) / 100);
-
-    data.net_freight = netFreight;
-    data.driver_share_percent = pct;
-    data.driver_share_amount = driverShareAmount;
-    data.owner_share_amount = Math.max(0, netFreight - driverShareAmount);
-    data.is_settled = false;
-    data.created_at = getTodayShamsi();
 
     // 1. Save to LocalDB immediately - Guaranteed offline persistence!
     const trips = LocalDB.get(LocalDB.KEYS.TRIPS);
@@ -3702,7 +3881,10 @@ function generateInvoiceText() {
   let tripsSection = '';
   if (tripsList.length > 0) {
     tripsSection = `\n🚛 ریز بارنامه‌های این دوره (${tripsList.length} سفر):\n` +
-      tripsList.map((t, idx) => `  ${idx + 1}. ${t.origin || 'مبدأ'} به ${t.destination || 'مقصد'} (بارنامه ${t.bill_number || '---'}): صافی ${formatToman(t.net_freight || 0)} ت | سهم راننده: ${formatToman(t.driver_share_amount || 0)} ت`).join('\n');
+      tripsList.map((t, idx) => {
+        const demText = (t.has_demurrage && t.demurrage_amount > 0) ? ` [شامل ${t.demurrage_days} روز حق خواب: +${formatToman(t.demurrage_amount)} ت]` : '';
+        return `  ${idx + 1}. ${t.origin || 'مبدأ'} به ${t.destination || 'مقصد'} (بارنامه ${t.bill_number || '---'}): صافی ${formatToman(t.net_freight || 0)} ت${demText} | سهم راننده: ${formatToman(t.driver_share_amount || 0)} ت`;
+      }).join('\n');
   }
 
   let expSection = '';

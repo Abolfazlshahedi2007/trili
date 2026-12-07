@@ -674,11 +674,42 @@
             <div class="form-hint">کمیسیون از کرایه کل کم می‌شود تا کرایه صافی به دست بیاید.</div>
           </div>
 
+          <!-- Demurrage / محاسبه حق خواب تریلی -->
+          <div class="demurrage-box" style="margin-bottom: 16px; border: 1px solid #fde68a; background: #fffbeb; border-radius: 10px; padding: 12px 14px;">
+            <label class="checkbox-container" style="display: flex; align-items: center; gap: 10px; cursor: pointer; user-select: none; margin-bottom: 0;">
+              <input type="checkbox" id="tripHasDemurrage" onchange="toggleDemurrageSection(this.checked); calcTripSharesLive();" style="width: 18px; height: 18px; accent-color: #d97706; cursor: pointer;">
+              <span style="font-weight: 700; color: #92400e; font-size: 13.5px;">
+                🛌 محاسبه حق خواب تریلی (دموراژ / تاخیر در بارگیری یا تخلیه)
+              </span>
+            </label>
+            <div id="demurrageFields" style="display: none; margin-top: 12px; padding-top: 10px; border-top: 1px dashed #fcd34d;">
+              <div class="form-row">
+                <div class="form-group" style="margin-bottom: 8px;">
+                  <label class="form-label" style="font-size: 12px; color: #78350f;">مبلغ توافقی به ازای هر ۲۴ ساعت (تومان)</label>
+                  <input type="text" inputmode="numeric" id="tripDemurrageRate" class="form-input currency-input" placeholder="مثلاً ۲,۰۰۰,۰۰۰" oninput="handleCurrencyInput(this); calcTripSharesLive();">
+                  <span id="hintDemurrageRate" class="currency-word-hint"></span>
+                </div>
+                <div class="form-group" style="margin-bottom: 8px;">
+                  <label class="form-label" style="font-size: 12px; color: #78350f;">تعداد روزهای خواب / توقف (۲۴ ساعته)</label>
+                  <input type="number" step="0.5" min="0" id="tripDemurrageDays" class="form-input" placeholder="مثلاً ۱ یا ۲.۵" oninput="calcTripSharesLive();">
+                </div>
+              </div>
+              <div class="live-calc-row" style="margin-top: 6px; padding: 6px 10px; background: #fef3c7; border-radius: 6px; font-weight: 800; color: #b45309; display: flex; justify-content: space-between; align-items: center;">
+                <span>مبلغ کل حق خواب:</span>
+                <strong id="liveDemurrageAmount">۰ تومان</strong>
+              </div>
+            </div>
+          </div>
+
           <!-- Live Share Preview Box -->
           <div class="live-calc-box">
             <div class="live-calc-row">
-              <span>کرایه صافی بار:</span>
+              <span>کرایه صافی پایه:</span>
               <strong id="liveNetFreight">۰ تومان</strong>
+            </div>
+            <div class="live-calc-row" id="liveDemurrageSummaryRow" style="display: none; color: #b45309; font-weight: 700;">
+              <span>+ حق خواب (دموراژ):</span>
+              <strong id="liveDemurrageSummary">۰ تومان</strong>
             </div>
             <div class="live-calc-row" style="font-weight: 800; color: #16a34a;">
               <span>سهم راننده:</span>
@@ -1181,6 +1212,15 @@
           </div>
           <button type="submit" class="btn-primary">ذخیره تنظیمات</button>
           
+          <!-- IndexedDB Engine Status -->
+          <div style="margin-top: 14px; padding: 10px 12px; background: #ecfdf5; border: 1px solid #a7f3d0; border-radius: 8px; display: flex; align-items: center; gap: 8px; font-size: 12px; color: #065f46;">
+            <span style="font-size: 16px;">🚀</span>
+            <div>
+              <strong>پایگاه داده آفلاین پیشرفته (IndexedDB):</strong> فعال
+              <div style="font-size: 11px; color: #047857; margin-top: 2px;">ذخیره‌سازی پایدار صدها فاکتور و عکس بدون محدودیت حجم ۵ مگابایتی مرورگر.</div>
+            </div>
+          </div>
+
           <div style="margin-top: 16px; border-top: 1px solid #f1f5f9; padding-top: 14px; display: flex; flex-direction: column; gap: 8px;">
             <button type="button" class="btn-sm-action" style="color: #0f172a; border-color: #cbd5e1; width: 100%; justify-content: center;" onclick="openModal('modalIosGuide')">
               <span>🍏</span>

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'trili-cache-v21';
+const CACHE_NAME = 'trili-cache-v22';
 const ASSETS = [
   './',
   './index.html',
